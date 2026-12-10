@@ -85,11 +85,16 @@ const IS_CONFIDENTIAL = Boolean(CLIENT_SECRET);
 
 // Scopes. Note: `user-profile:read` is legacy — v2 uses `user:read`.
 // We request both so /userprofile and ACC Admin both work.
+// `openid` is REQUIRED by the /userinfo endpoint (aps_whoami) — without it
+// Autodesk answers 403 "openid scope is required for /userinfo".
 const DEFAULT_SCOPES =
-  "data:read data:write data:create data:search account:read account:write user:read viewables:read";
+  "openid data:read data:write data:create data:search account:read account:write user:read viewables:read";
 // Minimal fallback set used automatically if the full set is rejected.
-const FALLBACK_SCOPES = "data:read account:read user:read";
-const SCOPES = opt("--scopes", process.env.APS_SCOPES || DEFAULT_SCOPES);
+const FALLBACK_SCOPES = "openid data:read account:read user:read";
+// Always include openid, even when APS_SCOPES / --scopes overrides the default.
+const withOpenId = (s) =>
+  s.split(/\s+/).filter(Boolean).includes("openid") ? s.trim() : `openid ${s.trim()}`;
+const SCOPES = withOpenId(opt("--scopes", process.env.APS_SCOPES || DEFAULT_SCOPES));
 
 const REDIRECT_URI =
   opt("--redirect", process.env.APS_REDIRECT_URI) ||

@@ -7,6 +7,7 @@ import {
 } from "@modelcontextprotocol/sdk/types.js";
 import express from "express";
 import fs from "node:fs";
+import { spawnSync } from "node:child_process";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { readTokens as readTokensShared, writeTokens as writeTokensShared, tokenStoreStatus } from "./tokenStore.js";
@@ -662,6 +663,76 @@ const TOOLS_ALL = [
       if (a.resource === "types") return aps("GET", `${base}/${enc(a.packageId)}/takeoff-types`, { query: a.query });
       if (a.resource === "items") return aps("GET", `${base}/${enc(a.packageId)}/takeoff-items`, { query: a.query });
       throw new Error("resource must be packages, types or items");
+    }
+  ),
+
+  // ===== AI Takeoff & Estimating extension (read-only) =====
+  tool(
+    "takeoff_inventory_summary",
+    "takeoff",
+    "Summarize real Autodesk Forma Takeoff package types and items for estimator review. Does not infer drawing counts, prices, assemblies or ProEst import compatibility.",
+    {
+      projectId: PROJ,
+      packageId: S("Takeoff package UUID, obtained from takeoff_list resource=packages."),
+    },
+    ["projectId", "packageId"],
+    async (a) => {
+      need(a, "projectId", "packageId");
+      const base = `/construction/takeoff/v1/projects/${pid(a.projectId)}/packages/${enc(a.packageId)}`;
+      const types = [];
+      const items = [];
+      for (const [resource, target] of [["takeoff-types", types], ["takeoff-items", items]]) {
+        let offset = 0;
+        for (let page = 0; page < 25; page++) {
+          const response = await aps("GET", `${base}/${resource}`, { query: { offset, limit: 200 } });
+          const data = typeof response === "string" ? JSON.parse(response) : response;
+          const batch = Array.isArray(data?.results) ? data.results : Array.isArray(data?.data?.results) ? data.data.results : [];
+          target.push(...batch);
+          if (batch.length < 200) break;
+          offset += batch.length;
+        }
+      }
+      const byId = new Map(types.map(t => [t.id, t.name]));
+      const summary = new Map();
+      for (const item of items) {
+        const id = item.takeoffTypeId || "unclassified";
+        if (!summary.has(id)) summary.set(id, { takeoffTypeId: id, name: byId.get(id) || "Unclassified", itemRecords: 0, methods: {} });
+        const entry = summary.get(id);
+        entry.itemRecords++;
+        const method = item.type || "UNKNOWN";
+        entry.methods[method] = (entry.methods[method] || 0) + 1;
+      }
+      return {
+        projectId: a.projectId, packageId: a.packageId,
+        takeoffTypesReturned: types.length, itemRecordsReturned: items.length,
+        byTakeoffType: [...summary.values()],
+        warning: "Counts here represent Takeoff API item records, not measured construction quantities. No PDF drawing analysis or ProEst export is performed. Results may be truncated after 25 pages per resource."
+      };
+    }
+  ),
+
+  tool(
+    "takeoff_analyze_pdf_symbols",
+    "takeoff",
+    "Read-only PDF symbol matching using user-supplied cropped PNG legend templates. Returns proposed counts and base64 Excel review workbook; NOT guaranteed accurate and NOT a ProEst import. No Autodesk modifications.",
+    {
+      pdfBase64: S("Base64 encoded 2D PDF drawing (max 12MB decoded)."),
+      drawingName: S("Drawing file name for audit trail."),
+      templatesJson: S("JSON array of symbol templates, each with itemCode, description, pngBase64 (PNG cropped from same drawing). Up to 20 templates."),
+    },
+    ["pdfBase64", "templatesJson"],
+    (a) => {
+      need(a, "pdfBase64", "templatesJson");
+      if (a.pdfBase64.length > 16_500_000) throw new Error("PDF input too large");
+      const templates = JSON.parse(a.templatesJson);
+      if (!Array.isArray(templates) || templates.length > 20) throw new Error("Provide up to 20 symbol templates");
+      const python = process.env.TAKEOFF_PYTHON || "python";
+      const child = spawnSync(python, [path.join(__dirname, "takeoff_engine.py")], {
+        input: JSON.stringify({ pdfBase64: a.pdfBase64, drawingName: a.drawingName || "drawing.pdf", templates }),
+        encoding: "utf8", timeout: 120000, maxBuffer: 16 * 1024 * 1024,
+      });
+      if (child.error || child.status !== 0) throw new Error(`PDF analysis failed: ${(child.stderr || child.stdout || child.error?.message || "unknown").slice(0, 500)}`);
+      return JSON.parse(child.stdout);
     }
   ),
 
