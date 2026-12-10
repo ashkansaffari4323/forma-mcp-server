@@ -1,0 +1,12 @@
+.git
+.env
+.env.*
+aps-tokens.json
+*token*.json
+node_modules
+.venv*
+__pycache__
+*.pyc
+*.zip
+*.log
+.gitignore
